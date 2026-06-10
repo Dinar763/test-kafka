@@ -1,0 +1,146 @@
+version: '3.8'
+
+services:
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: kafka-broker
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_CREATE_TOPICS: "input-topic:2:1,output-topic:2:1"
+    user: "0:0"
+    volumes:
+      - ./kafka-data:/tmp/kraft-combined-logs
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --list --bootstrap-server localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 40s
+
+  kafka-rest:
+    image: confluentinc/cp-kafka-rest:7.6.0
+    container_name: kafka-rest
+    ports:
+      - "8082:8082"
+    environment:
+      KAFKA_REST_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_REST_LISTENERS: http://0.0.0.0:8082
+      KAFKA_REST_HOST_NAME: kafka-rest
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+    
+  kafka-init:
+    image: apache/kafka:3.8.0
+    container_name: kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: >
+      sh -c "
+      echo 'Waiting for Kafka...';
+      sleep 5;
+      /opt/kafka/bin/kafka-topics.sh --create --if-not-exists --topic input-topic --bootstrap-server kafka:9092 --partitions 2 --replication-factor 1 || true;
+      /opt/kafka/bin/kafka-topics.sh --create --if-not-exists --topic output-topic --bootstrap-server kafka:9092 --partitions 2 --replication-factor 1 || true;
+      echo 'Topics created/verified with 2 partitions each';
+      echo 'Listing topics:';
+      /opt/kafka/bin/kafka-topics.sh --list --bootstrap-server kafka:9092;
+      /opt/kafka/bin/kafka-topics.sh --describe --topic input-topic --bootstrap-server kafka:9092;
+      /opt/kafka/bin/kafka-topics.sh --describe --topic output-topic --bootstrap-server kafka:9092;
+      sleep infinity;
+      "
+
+  kafka-processor:
+    image: test-kafka-processor:latest
+    container_name: kafka-processor
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    command: >
+      java 
+      -Dspring.profiles.active=docker
+      -Dspring.kafka.bootstrap-servers=kafka:9092
+      -Dspring.kafka.producer.bootstrap-servers=kafka:9092
+      -Dspring.kafka.consumer.bootstrap-servers=kafka:9092
+      -jar test-kafka-0.0.1-SNAPSHOT.jar
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--web.enable-lifecycle'
+      - '--web.enable-remote-write-receiver'
+    depends_on:
+      - kafka-processor
+      - cadvisor
+      - kafka-exporter
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: cadvisor
+    ports:
+      - "8081:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+    privileged: true
+    restart: unless-stopped
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:latest
+    container_name: kafka-exporter
+    command:
+      - --kafka.server=kafka:9092
+    ports:
+      - "9308:9308"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  kafka-data:
+  prometheus-data:
+  grafana-data:

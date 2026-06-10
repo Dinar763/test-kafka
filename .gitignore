@@ -1,0 +1,39 @@
+# Compiled files
+target/
+*.class
+
+# IDE files
+.idea/
+*.iml
+.settings/
+.project
+.classpath
+.vscode/
+.svn/
+
+# Logs
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Application specific
+kafka-data/
+prometheus-data/
+grafana-data/
+
+# Docker
+*.pid
+
+# Spring Boot
+application-local.properties
+
+# Maven
+.mvn/
+mvnw
+mvnw.cmd
+
+# Test files
+test-output/
